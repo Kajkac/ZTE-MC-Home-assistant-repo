@@ -328,28 +328,59 @@ class zteRouter:
         #AD = self.get_AD()
 
         if username:
-            goform_id = 'LOGIN_MULTI_USER'
-            payload = {
-                'isTest': 'false',
-                'goformId': goform_id,
-                'user': username,
-                'password': ztePass,
-                'AD': AD
-            }
+            # Most username-based firmwares use LOGIN_MULTI_USER, but some
+            # (e.g. Three UK MC888A B05) only accept plain LOGIN with a `user`
+            # field and answer LOGIN_MULTI_USER with an empty/failed result (#30).
+            payload_variants = [
+                {
+                    'isTest': 'false',
+                    'goformId': 'LOGIN_MULTI_USER',
+                    'user': username,
+                    'password': ztePass,
+                    'AD': AD
+                },
+                {
+                    'isTest': 'false',
+                    'goformId': 'LOGIN',
+                    'user': username,
+                    'password': ztePass,
+                },
+            ]
         else:
-            goform_id = 'LOGIN'
-            payload = {
-                'isTest': 'false',
-                'goformId': goform_id,
-                'password': ztePass
-            }
+            payload_variants = [
+                {
+                    'isTest': 'false',
+                    'goformId': 'LOGIN',
+                    'password': ztePass
+                },
+            ]
 
         url = self.referer + "goform/goform_set_cmd_process"
-        encoded_payload = urllib.parse.urlencode(payload)
-        body = encoded_payload.encode('utf-8')
 
         try:
-            r = self.request_with_session('POST', url, headers=header, body=body)
+            r = None
+            for idx, payload in enumerate(payload_variants):
+                if idx > 0:
+                    # LD is a one-time nonce -- fetch a fresh one for the retry.
+                    fresh_ld = self.get_LD()
+                    if fresh_ld:
+                        payload['password'] = self.hash(hashPassword + fresh_ld).upper()
+                body = urllib.parse.urlencode(payload).encode('utf-8')
+                r = self.request_with_session('POST', url, headers=header, body=body)
+                try:
+                    login_result = json.loads(r.data.decode('utf-8', errors='replace')).get("result")
+                except Exception:
+                    login_result = None
+                has_cookie = bool(r.headers.get('Set-Cookie', ''))
+                # "3" = wrong password: don't retry, it only burns login attempts
+                # towards the router's lockout counter.
+                if (str(login_result) in ("0", "3") or has_cookie
+                        or idx == len(payload_variants) - 1):
+                    logger.debug(f"Login via {payload['goformId']} result={login_result!r}")
+                    break
+                logger.debug(
+                    f"Login via {payload['goformId']} failed (result={login_result!r}), trying next variant"
+                )
             # Parse cookies from response for session storage
             cookie = SimpleCookie()
             set_cookie_header = r.headers.get('Set-Cookie', '')
@@ -389,6 +420,27 @@ class zteRouter:
         except Exception as e:
             logger.error(f"Failed to fetch RD: {e}")
             return ""
+
+    def fresh_AD(self):
+        """Return a freshly computed AD for protected write actions.
+
+        Several firmwares (MC888/MC888A/MC889) reject write goforms that reuse
+        the AD captured at login time, while still answering HTTP 200 -- so the
+        action silently does nothing (#84, #89). Recompute it right before each
+        write and fall back to the cached login AD if that fails.
+        """
+        AD = self.get_AD() or getattr(self, "_zte_auth_AD", None)
+        self._zte_auth_AD = AD
+        return AD
+
+    def _log_set_result(self, action, r):
+        """Warn when the router answers 200 but reports a failed set command."""
+        try:
+            result = json.loads(r.data.decode('utf-8', errors='replace')).get("result")
+        except Exception:
+            return
+        if result not in (None, "success", "0", 0):
+            logger.warning(f"{action}: router answered HTTP {r.status} but result={result!r}")
 
     def get_AD(self):
         logger.debug("Calculating AD value")
@@ -674,6 +726,27 @@ class zteRouter:
                 combined_data["__partial"] = True
                 combined_data["__errors__"] = failed_groups
 
+            # Step 6: Firmware-specific key fallbacks. Only fill a key when the
+            # router left it empty, so firmwares that do report it are untouched.
+            def _fill_if_empty(target, source):
+                if combined_data.get(target) in (None, ""):
+                    value = combined_data.get(source)
+                    if value not in (None, ""):
+                        combined_data[target] = value
+
+            # Three UK MC888A B05 reports 5G channel/band only under nr5g_* (#30).
+            _fill_if_empty("Z5g_dlEarfcn", "nr5g_action_channel")
+            _fill_if_empty("ZCELLINFO_band", "nr5g_action_band")
+            # Many MC888 firmwares (e.g. UK carriers) don't expose flux_* traffic
+            # counters, only the unprefixed ones (#64).
+            for flux_key in (
+                "realtime_tx_bytes", "realtime_rx_bytes", "realtime_time",
+                "realtime_tx_thrpt", "realtime_rx_thrpt",
+                "monthly_rx_bytes", "monthly_tx_bytes", "monthly_time",
+                "data_volume_limit_size", "data_volume_alert_percent", "data_volume_limit_unit",
+            ):
+                _fill_if_empty(f"flux_{flux_key}", flux_key)
+
             # Convert all values to strings to ensure Home Assistant compatibility
             for key, value in combined_data.items():
                 if not isinstance(value, str):
@@ -812,7 +885,7 @@ class zteRouter:
     def ztereboot(self):
         logger.debug("Rebooting ZTE router")
         try:
-            AD = getattr(self, "_zte_auth_AD", None)
+            AD = self.fresh_AD()
             header = {"Referer": self.referer}
             payload = {
                 'isTest': 'false',
@@ -823,6 +896,7 @@ class zteRouter:
             body = encoded_payload.encode('utf-8')
             r = self.request_with_session('POST', self.referer + "goform/goform_set_cmd_process", headers=header, body=body)
             logger.info(f"Router rebooted with status code: {r.status}")
+            self._log_set_result("Reboot", r)
             return r.status
         except Exception as e:
             logger.error(f"Failed to reboot router: {e}")
@@ -831,7 +905,7 @@ class zteRouter:
     def deletesms(self, msg_id):
         logger.debug(f"Deleting SMS with ID: {msg_id}")
         try:
-            AD = getattr(self, "_zte_auth_AD", None)
+            AD = self.fresh_AD()
             header = {"Referer": self.referer}
             payload = {
                 'isTest': 'false',
@@ -843,6 +917,7 @@ class zteRouter:
             body = encoded_payload.encode('utf-8')
             r = self.request_with_session('POST', self.referer + "goform/goform_set_cmd_process", headers=header, body=body)
             logger.info(f"SMS deleted with status code: {r.status}")
+            self._log_set_result("Delete SMS", r)
             return r.status
         except Exception as e:
             logger.error(f"Failed to delete SMS: {e}")
@@ -1081,7 +1156,7 @@ class zteRouter:
     def connect_data(self):
         logger.debug("Connecting to data network")
         try:
-            AD = getattr(self, "_zte_auth_AD", None)
+            AD = self.fresh_AD()
             header = {"Referer": self.referer}
             payload = {
                 'isTest': 'false',
@@ -1092,6 +1167,7 @@ class zteRouter:
             body = encoded_payload.encode('utf-8')
             r = self.request_with_session('POST', self.referer + "goform/goform_set_cmd_process", headers=header, body=body)
             logger.info(f"Connected to data network with status code: {r.status}")
+            self._log_set_result("Connect data", r)
             return r.status
         except Exception as e:
             logger.error(f"Failed to connect to data network: {e}")
@@ -1100,7 +1176,7 @@ class zteRouter:
     def disconnect_data(self):
         logger.debug("Disconnecting from data network")
         try:
-            AD = getattr(self, "_zte_auth_AD", None)
+            AD = self.fresh_AD()
             header = {"Referer": self.referer}
             payload = {
                 'isTest': 'false',
@@ -1111,6 +1187,7 @@ class zteRouter:
             body = encoded_payload.encode('utf-8')
             r = self.request_with_session('POST', self.referer + "goform/goform_set_cmd_process", headers=header, body=body)
             logger.info(f"Disconnected from data network with status code: {r.status}")
+            self._log_set_result("Disconnect data", r)
             return r.status
         except Exception as e:
             logger.error(f"Failed to disconnect from data network: {e}")
@@ -1119,7 +1196,7 @@ class zteRouter:
     def setdata_mode(self, BearerPreference):
         logger.debug(f"Setting data mode with BearerPreference: {BearerPreference}")
         try:
-            AD = getattr(self, "_zte_auth_AD", None)
+            AD = self.fresh_AD()
             header = {"Referer": self.referer}
             payload = {
                 'isTest': 'false',
@@ -1131,6 +1208,7 @@ class zteRouter:
             body = encoded_payload.encode('utf-8')
             r = self.request_with_session('POST', self.referer + "goform/goform_set_cmd_process", headers=header, body=body)
             logger.info(f"Set data mode '{BearerPreference}' with status code: {r.status}")
+            self._log_set_result("Set data mode", r)
             return r.status
         except Exception as e:
             logger.error(f"Failed to set data mode '{BearerPreference}': {e}")
@@ -1147,7 +1225,7 @@ class zteRouter:
         state = "1" if enable else "0"
         logger.debug(f"Setting WiFi {'on' if enable else 'off'}")
         try:
-            AD = getattr(self, "_zte_auth_AD", None)
+            AD = self.fresh_AD()
             header = {"Referer": self.referer}
             payload = {
                 'goformId': 'switchWiFiModule',
@@ -1159,6 +1237,7 @@ class zteRouter:
             body = encoded_payload.encode('utf-8')
             r = self.request_with_session('POST', self.referer + "goform/goform_set_cmd_process", headers=header, body=body)
             logger.info(f"WiFi switch {'on' if enable else 'off'} with status code: {r.status}")
+            self._log_set_result("WiFi switch", r)
             return r.status
         except Exception as e:
             logger.error(f"Failed to switch WiFi {'on' if enable else 'off'}: {e}")
