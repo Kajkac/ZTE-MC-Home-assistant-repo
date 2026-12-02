@@ -106,6 +106,39 @@ New features land in **beta releases first** — versions tagged like `1.0.56b1`
 
 Found something broken in a beta? [Open an issue](https://github.com/Kajkac/ZTE-MC-Home-assistant-repo/issues) with your router model, firmware version, and what you tried — that's exactly what the beta cycle is for.
 
+## ⚙️ Options & Helper Automations
+
+All of these are under `Settings` → `Devices & Services` → **ZTE Router** → `Configure`.
+
+### SMS buttons
+
+| Option | Used by |
+| --- | --- |
+| `Phone Number` / `SMS Message` | **Send SMS Default** button |
+| `Phone Number 1` / `Message 1` | **Send SMS 1** button |
+| `Phone Number 2` / `Message 2` | **Send SMS 2** button |
+
+All of them are empty by default, and a button does nothing until both its number and message are set.
+
+### Helper automations (optional, all off by default)
+
+When enabled, the integration adds these automations to your `automations.yaml`:
+
+| Option | What it creates |
+| --- | --- |
+| `Create SMS Automation` + `SMS trigger text` | Presses **Send SMS Default** whenever the **Last SMS** content exactly matches the trigger text, e.g. to auto-reply to your carrier's "data limit reached" message. Nothing is created while `SMS trigger text` is empty. |
+| `Create Clean SMS Memory Automation` | Presses **Delete All SMS** when SMS capacity drops to 5 |
+| `Create Reboot Automation` | Reboots the router every day at 07:00 |
+
+> [!NOTE]
+> - Automations that already exist (matched by alias) are never overwritten, and disabling an option doesn't remove one that was already created. Edit or delete it in `Settings` → `Automations` as usual.
+> - If your `automations.yaml` uses `!include` / `!include_dir_merge_list`, the integration doesn't touch the file and logs a warning instead. Create the automation yourself in that case.
+> - Before 1.0.56b11 the SMS automation was enabled by default with a hardcoded Hrvatski Telekom message ([#86](https://github.com/Kajkac/ZTE-MC-Home-assistant-repo/issues/86)). If you have an **Automatic SMS Sender** automation you didn't set up, you can safely delete it.
+
+### Data Left
+
+**Data Left** counts down from the data plan configured on the router, when a limit is enabled there. Otherwise it uses the `Monthly Usage Threshold (GB)` option. The `threshold_source` attribute shows which one is in use (`ROUTER` or `OPTION`).
+
 ## 🔧 Services
 
 ### `zte_router.send_custom_sms`
