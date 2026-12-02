@@ -627,6 +627,28 @@ class monthly_rx_gb(ZTERouterEntity):
         self.async_write_ha_state()
 
 
+def _router_data_limit_gb(data):
+    """Return the monthly data limit configured on the router, in GB, or None.
+
+    ZTE stores it as data_volume_limit_size = "<value>_<MB multiplier>"
+    (e.g. "1_1048576" = 1 TB, "200_1024" = 200 GB) and only applies it when
+    data_volume_limit_switch is "1" and data_volume_limit_unit is "data".
+    """
+    if not data:
+        return None
+    if str(data.get("data_volume_limit_switch")) != "1":
+        return None
+    if str(data.get("data_volume_limit_unit", "data")).lower() != "data":
+        return None
+    raw = str(data.get("data_volume_limit_size") or "")
+    try:
+        value, _, multiplier = raw.partition("_")
+        limit_mb = float(value) * (float(multiplier) if multiplier else 1024.0)
+    except ValueError:
+        return None
+    return limit_mb / 1024 if limit_mb > 0 else None
+
+
 #define DataLeftSensor
 class DataLeftSensor(ZTERouterEntity):
     def __init__(self, coordinator):
@@ -684,6 +706,9 @@ class DataLeftSensor(ZTERouterEntity):
     async def async_handle_coordinator_update(self):
         old_state = self._state
         threshold = self.coordinator.config_entry.options.get("monthly_usage_threshold", 200)
+        router_limit_gb = None
+        use_flux = False
+        usage_gb = 0.0
 
         try:
             use_flux = "flux_monthly_tx_bytes" in self.coordinator.data and "flux_monthly_rx_bytes" in self.coordinator.data
@@ -696,8 +721,14 @@ class DataLeftSensor(ZTERouterEntity):
 
             usage_gb = (tx_bytes + rx_bytes) / 1024 / 1024 / 1024
 
+            # Prefer the data plan configured on the router itself (#12) over
+            # the integration's monthly_usage_threshold option.
+            router_limit_gb = _router_data_limit_gb(self.coordinator.data)
+            if router_limit_gb is not None:
+                threshold = router_limit_gb
+                data_left = max(threshold - usage_gb, 0)
             # Standard logic
-            if usage_gb < threshold:
+            elif usage_gb < threshold:
                 data_left = threshold - usage_gb
             else:
                 data_left = 50 - (usage_gb % 50)
@@ -712,7 +743,8 @@ class DataLeftSensor(ZTERouterEntity):
         self._attributes = {
             "usage_source": "FLUX" if use_flux else "NATIVE",
             "used_gb": round(usage_gb, 2),
-            "threshold_gb": threshold
+            "threshold_gb": threshold,
+            "threshold_source": "ROUTER" if router_limit_gb is not None else "OPTION",
         }
 
         self.async_write_ha_state()
