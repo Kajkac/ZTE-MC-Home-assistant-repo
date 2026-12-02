@@ -9,6 +9,7 @@ from .const import (
     DOMAIN,
     DEFAULT_USERNAME,
     CONF_ALLOW_STALE_DATA,
+    CONF_SMS_TRIGGER_TEXT,
     DEFAULT_ALLOW_STALE_DATA,
     SUPPORTED_ROUTER_TYPES,
     ROUTER_TYPE_MC801,
@@ -81,13 +82,14 @@ class ZTERouterConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             if not errors:
                 user_input["router_ip"] = router_ip
                 user_input["router_password"] = router_password
-                user_input.setdefault("phone_number", "13909")
-                user_input.setdefault("sms_message", "BRZINA")
+                user_input.setdefault("phone_number", "")
+                user_input.setdefault("sms_message", "")
                 user_input.setdefault("phone_number_1", "")
                 user_input.setdefault("message_1", "")
                 user_input.setdefault("phone_number_2", "")
                 user_input.setdefault("message_2", "")
-                user_input.setdefault("create_automation_sms", True)
+                user_input.setdefault("create_automation_sms", False)
+                user_input.setdefault(CONF_SMS_TRIGGER_TEXT, "")
                 user_input.setdefault("create_automation_clean", False)
                 user_input.setdefault("create_automation_reboot", False)
                 user_input.setdefault("enable_flux_sensors", False)
@@ -105,13 +107,14 @@ class ZTERouterConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         base_schema = {
             vol.Optional("router_ip", default=(user_input or {}).get("router_ip", "")): str,
             vol.Optional("router_password", default=(user_input or {}).get("router_password", "")): str,
-            vol.Optional("phone_number", default="13909"): str,
-            vol.Optional("sms_message", default="BRZINA"): str,
+            vol.Optional("phone_number", default=""): str,
+            vol.Optional("sms_message", default=""): str,
             vol.Optional("phone_number_1", default=""): str,
             vol.Optional("message_1", default=""): str,
             vol.Optional("phone_number_2", default=""): str,
             vol.Optional("message_2", default=""): str,
-            vol.Optional("create_automation_sms", default=True): bool,
+            vol.Optional("create_automation_sms", default=False): bool,
+            vol.Optional(CONF_SMS_TRIGGER_TEXT, default=""): str,
             vol.Optional("create_automation_clean", default=False): bool,
             vol.Optional("create_automation_reboot", default=False): bool,
             vol.Optional("enable_flux_sensors", default=False): bool,
@@ -151,13 +154,14 @@ class ZTERouterOptionsFlowHandler(config_entries.OptionsFlow):
             "ping_interval": options.get("ping_interval", data.get("ping_interval", 100)),
             "sms_check_interval": options.get("sms_check_interval", data.get("sms_check_interval", 200)),
             "monthly_usage_threshold": options.get("monthly_usage_threshold", data.get("monthly_usage_threshold", 200)),
-            "phone_number": options.get("phone_number", data.get("phone_number", "13909")),
-            "sms_message": options.get("sms_message", data.get("sms_message", "BRZINA")),
+            "phone_number": options.get("phone_number", data.get("phone_number", "")),
+            "sms_message": options.get("sms_message", data.get("sms_message", "")),
             "phone_number_1": options.get("phone_number_1", data.get("phone_number_1", "")),
             "message_1": options.get("message_1", data.get("message_1", "")),
             "phone_number_2": options.get("phone_number_2", data.get("phone_number_2", "")),
             "message_2": options.get("message_2", data.get("message_2", "")),
-            "create_automation_sms": options.get("create_automation_sms", data.get("create_automation_sms", True)),
+            "create_automation_sms": options.get("create_automation_sms", data.get("create_automation_sms", False)),
+            CONF_SMS_TRIGGER_TEXT: options.get(CONF_SMS_TRIGGER_TEXT, data.get(CONF_SMS_TRIGGER_TEXT, "")),
             "create_automation_clean": options.get("create_automation_clean", data.get("create_automation_clean", False)),
             "create_automation_reboot": options.get("create_automation_reboot", data.get("create_automation_reboot", False)),
             "enable_flux_sensors": options.get("enable_flux_sensors", data.get("enable_flux_sensors", True)),
@@ -177,6 +181,7 @@ class ZTERouterOptionsFlowHandler(config_entries.OptionsFlow):
             vol.Optional("phone_number_2", default=current_data["phone_number_2"]): str,
             vol.Optional("message_2", default=current_data["message_2"]): str,
             vol.Optional("create_automation_sms", default=current_data["create_automation_sms"]): bool,
+            vol.Optional(CONF_SMS_TRIGGER_TEXT, default=current_data[CONF_SMS_TRIGGER_TEXT]): str,
             vol.Optional("create_automation_clean", default=current_data["create_automation_clean"]): bool,
             vol.Optional("create_automation_reboot", default=current_data["create_automation_reboot"]): bool,
             vol.Optional("enable_flux_sensors", default=current_data["enable_flux_sensors"]): bool,

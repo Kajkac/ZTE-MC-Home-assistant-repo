@@ -17,6 +17,8 @@ SUPPORTED_ROUTER_TYPES = [
 ]
 DEFAULT_ALLOW_STALE_DATA = True
 CONF_ALLOW_STALE_DATA = "allow_stale_data"
+# Incoming SMS text that triggers the optional "Automatic SMS Sender" automation.
+CONF_SMS_TRIGGER_TEXT = "sms_trigger_text"
 
 
 # Define friendly names for the sensors

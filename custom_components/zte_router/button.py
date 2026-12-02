@@ -2,11 +2,22 @@ import logging
 import asyncio
 from homeassistant.components.button import ButtonEntity
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
-from .const import DOMAIN, MANUFACTURER, MODEL, ROUTER_TYPE_G5_ULTRA, ROUTER_TYPE_MC801
+from .const import (
+    DOMAIN,
+    MANUFACTURER,
+    MODEL,
+    ROUTER_TYPE_G5_ULTRA,
+    ROUTER_TYPE_MC801,
+    ROUTER_TYPE_MC888,
+    ROUTER_TYPE_MC889,
+)
 from .log_util import describe_text, redact_phone
 from .router_backend import run_router_commands
 
 _LOGGER = logging.getLogger(__name__)
+
+# Buttons that were renamed but must keep their original unique_id.
+LEGACY_UNIQUE_KEYS = {"Send SMS Default": "send_sms_50gb"}
 
 async def async_setup_entry(hass, config_entry, async_add_entities):
     """Set up the button platform."""
@@ -16,23 +27,27 @@ async def async_setup_entry(hass, config_entry, async_add_entities):
     password_entry = config_entry.data["router_password"]
     router_type = config_entry.data.get("router_type", ROUTER_TYPE_MC801)
     
-    # Handle username (only required for certain router models)
+    # Handle username (only required for certain router models). Must match the
+    # stored router_type values -- the old ["MC888A", "MC889A"] check never
+    # matched, so buttons (e.g. Reboot) logged in without the username (#30).
     username_entry = (
         config_entry.data.get("router_username")
-        if config_entry.data.get("router_type") in ["MC888A", "MC889A"]
+        if router_type in [ROUTER_TYPE_MC888, ROUTER_TYPE_MC889]
         else None
     )
 
     # Retrieve phone numbers and messages from configuration options or data
-    phone_number = config_entry.options.get("phone_number") or config_entry.data.get("phone_number", "13909")
-    sms_message = config_entry.options.get("sms_message") or config_entry.data.get("sms_message", "BRZINA")
+    phone_number = config_entry.options.get("phone_number") or config_entry.data.get("phone_number", "")
+    sms_message = config_entry.options.get("sms_message") or config_entry.data.get("sms_message", "")
     phone_number_1 = config_entry.options.get("phone_number_1", "") or config_entry.data.get("phone_number_1", "")
     message_1 = config_entry.options.get("message_1", "") or config_entry.data.get("message_1", "")
     phone_number_2 = config_entry.options.get("phone_number_2", "") or config_entry.data.get("phone_number_2", "")
     message_2 = config_entry.options.get("message_2", "") or config_entry.data.get("message_2", "")
 
+    # "Send SMS Default" keeps the legacy "send_sms_50gb" unique_id so existing
+    # installs keep their entity_id and automations (#86).
     button_definitions = [
-        ("Send SMS 50GB", "8", phone_number, sms_message),
+        ("Send SMS Default", "8", phone_number, sms_message),
         ("Send SMS 1", "8", phone_number_1, message_1),
         ("Send SMS 2", "8", phone_number_2, message_2),
         ("Reboot Router", "4", None, None),
@@ -50,6 +65,7 @@ async def async_setup_entry(hass, config_entry, async_add_entities):
         unsupported = {"9", "10", "11", "12", "13", "14", "15"}
         button_definitions = [entry for entry in button_definitions if entry[1] not in unsupported]
 
+    sms_coordinator = coordinators.get("sms_coordinator")
     entities = [
         ZTERouterButton(
             main_coordinator,
@@ -61,6 +77,7 @@ async def async_setup_entry(hass, config_entry, async_add_entities):
             msg,
             label,
             command,
+            sms_coordinator=sms_coordinator,
         )
         for (label, command, phone, msg) in button_definitions
     ]
@@ -81,6 +98,7 @@ class ZTERouterButton(CoordinatorEntity, ButtonEntity):
         sms_message,
         name,
         command,
+        sms_coordinator=None,
     ):
         """Initialize the button."""
         super().__init__(coordinator)
@@ -92,6 +110,7 @@ class ZTERouterButton(CoordinatorEntity, ButtonEntity):
         self._sms_message = sms_message
         self._name = name
         self._command = command
+        self._sms_coordinator = sms_coordinator
 
     @property
     def name(self):
@@ -99,7 +118,8 @@ class ZTERouterButton(CoordinatorEntity, ButtonEntity):
 
     @property
     def unique_id(self):
-        return f"{DOMAIN}_{self._ip}_{self._name.replace(' ', '_').lower()}"
+        key = LEGACY_UNIQUE_KEYS.get(self._name, self._name.replace(' ', '_').lower())
+        return f"{DOMAIN}_{self._ip}_{key}"
 
     @property
     def device_info(self):
@@ -126,6 +146,10 @@ class ZTERouterButton(CoordinatorEntity, ButtonEntity):
         await asyncio.sleep(3)
 
         await self.coordinator.async_request_refresh()
+        # SMS sensors (e.g. Last SMS) live on the SMS coordinator, which otherwise
+        # only refreshes on its own (long) interval (#14).
+        if self._command in ("5", "8") and self._sms_coordinator is not None:
+            await self._sms_coordinator.async_request_refresh()
 
     def _execute_command(self):
         """Run the mc.py script with the specified command, including username handling."""
