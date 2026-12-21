@@ -145,13 +145,16 @@ class zteRouter:
     CERT_FILE = os.path.join(tempfile.gettempdir(), "zte_router_cert.pem")
 
     def request_with_session(self, method, url, headers=None, body=None):
-        if headers is None:
-            headers = {}
-        if self.stok:
-            headers['Cookie'] = f'stok={self.stok}'
-        # Remove cookie header logic, always use instance cookies set at authentication
-        # No build_cookie_header, but still allow for legacy compatibility if needed
-        # (In future, could remove all cookie logic)
+        headers = dict(headers or {})
+        # Forward all cookies received at login, including firmware-specific
+        # session cookies when no stok cookie is supplied.
+        cookies = SimpleCookie()
+        for name, value in self.cookies.items():
+            cookies[name] = value
+        if self.stok and "stok" not in cookies:
+            cookies["stok"] = self.stok
+        if cookies:
+            headers["Cookie"] = "; ".join(morsel.OutputString() for morsel in cookies.values())
         start_time = time.perf_counter()
         response = s.request(method, url, headers=headers, body=body)
         latency = int((time.perf_counter() - start_time) * 1000)
